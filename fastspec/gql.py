@@ -104,11 +104,15 @@ class GqlSpec:
     def from_dict(cls, d): return cls(**d)
     def to_dict(self): return dict(query=self.query, mutation=self.mutation, types=self.types)
 
-    def save(self, nm):
-        "Write an importable module exposing these tables as `gqlspec`, one line per type"
+    def to_py(self):
+        "Format an importable module exposing these tables as `gqlspec`, one line per type"
         lines = [f'gqlspec = {{"query": {self.query!r}, "mutation": {self.mutation!r}, "types": {{']
         lines += [f'{k!r}: {v!r},' for k, v in self.types.items()]
-        Path(nm).write_text('\n'.join(lines + ['}}']))
+        return '\n'.join(lines + ['}}'])
+
+    def save(self, nm):
+        "Write an importable module exposing these tables as `gqlspec`, one line per type"
+        Path(nm).write_text(self.to_py())
 
     @property
     def t(self): return _TypeIdx(self.types)
