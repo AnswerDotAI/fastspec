@@ -71,6 +71,8 @@ d = { 'syms': { 'fastspec.gql': { 'fastspec.gql._tstr': ('gql.html#_tstr', 'fast
                                'fastspec.oapi.OpenAPIClient': ('oapi.html#openapiclient', 'fastspec/oapi.py'),
                                'fastspec.oapi.OpenAPIClient.__init__': ('oapi.html#openapiclient.__init__', 'fastspec/oapi.py'),
                                'fastspec.oapi.OpenAPIClient.__dir__': ('oapi.html#openapiclient.__dir__', 'fastspec/oapi.py'),
+                               'fastspec.oapi.OpenAPIClient._repr_markdown_': ( 'oapi.html#openapiclient._repr_markdown_',
+                                                                                'fastspec/oapi.py'),
                                'fastspec.oapi.OpFunc._upload': ('oapi.html#opfunc._upload', 'fastspec/oapi.py'),
                                'fastspec.oapi.OpenAPIClient.full_docs': ('oapi.html#openapiclient.full_docs', 'fastspec/oapi.py'),
                                'fastspec.oapi.OpenAPIClient.__allow__': ('oapi.html#openapiclient.__allow__', 'fastspec/oapi.py')},

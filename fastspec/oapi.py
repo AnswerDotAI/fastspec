@@ -29,7 +29,7 @@ def _examples_doc(exs):
 class OpFunc:
     def __init__(self, op_spec, client, base_url, form_encoder=None, defaults=None):
         store_attr()
-        self.defaults      = defaults or {}
+        self.defaults      = ifnone(defaults, {})
         self.sparams       = sanitized_params(op_spec.params)
         for o in ('name group path verb route_params query_params body_params request_content_type '
             'file_params docs_url media_url required_params param_docs').split(): setattr(self, o, getattr(op_spec, o))
@@ -190,9 +190,10 @@ class OpenAPIClient:
         sync=False, # Build a blocking client? (ignored when `transport` is given: its type decides)
         transport=None, # A `fasttransport` to reuse instead of building one
         base_url=None, # Overrides the spec's base URL, e.g. for a local service instance
+        op_cls=None, # Operation callable class (defaults to `SyncOpFunc` or `OpFunc`)
     ):
         if transport is None: transport = (SyncTransport if sync else AsyncTransport)(timeout=timeout, base_headers=headers)
-        fcls = SyncOpFunc if isinstance(transport, SyncTransport) else OpFunc
+        fcls = op_cls or (SyncOpFunc if isinstance(transport, SyncTransport) else OpFunc)
         self.transport = transport
         enc = ifnone(form_encoder, noop)
         base_url = ifnone(base_url, spec.base_url)
@@ -202,6 +203,11 @@ class OpenAPIClient:
         for k,v in self.groups.items(): setattr(self, k, v)
 
     def __dir__(self): return object.__dir__(self)
+
+    def _repr_markdown_(self):
+        res = "\n".join(f"- {k}/" for k in sorted(self.groups))
+        return res + '\n\nOverview only. Read `doc(client.group)` to inspect a resource group, or `client.full_docs()` for all operations.'
+    __repr__ = _repr_markdown_
 
 # %% ../nbs/04_oapi.ipynb #b91338b1
 @patch
