@@ -24,22 +24,28 @@ dev = ['safepyrun>=0.2.3', 'pyskills>=0.0.30']
 Repository = "https://github.com/AnswerDotAI/fastspec"
 Documentation = "https://AnswerDotAI.github.io/fastspec/"
 
-[project.entry-points.nbdev]
-fastspec = "fastspec._modidx:d"
-
 [tool.setuptools.dynamic]
 version = {attr = "fastspec.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["fastspec"]
 
+[tool.fastship]
+to-meta = ["export"]
+allowed-metadata-keys = ['solveit']
+allowed-cell-metadata-keys = ['solveit_ai']
+math = "dollars"
+title = "fastspec"
+site-url = "https://AnswerDotAI.github.io/fastspec"
+description = "Dynamic OpenAPI, Discovery, and GraphQL spec client for Python — turn any API spec into a fully-typed async client with attribute chaining, streaming, and file uploads"
+open-graph = true
+twitter-card = true
+toc = true
+exclude = ["*.mp3"]
 [project.entry-points.fastaudit_import_allow]
 fastspec = "fastspec"
 
-[tool.nbdev]
-to_meta = ["export"]
-allowed_metadata_keys = ['solveit']
-allowed_cell_metadata_keys = ['solveit_ai']
-
+[project.entry-points.fastship]
+fastspec = "fastspec._modidx:d"
 [tool.chkstyle]
 skip_paths = ["_modidx.py"]
