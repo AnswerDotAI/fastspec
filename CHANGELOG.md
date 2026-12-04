@@ -2,11 +2,18 @@
 
 <!-- do not remove -->
 
+## 0.2.13
+
+### New Features
+
+- show auto-generated ([#49](https://github.com/AnswerDotAI/fastspec/issues/49))
+
+
 ## 0.2.12
 
 ### New Features
 
-- Add op_cls parameter and _repr_markdown_ to OpenAPIClient ([#48](https://github.com/AnswerDotAI/fastspec/pull/48)), thanks to [@jph00](https://github.com/jph00)
+- Add `op_cls` parameter and `_repr_markdown_` to OpenAPIClient ([#48](https://github.com/AnswerDotAI/fastspec/pull/48)), thanks to [@jph00](https://github.com/jph00)
 
 
 ## 0.2.11
