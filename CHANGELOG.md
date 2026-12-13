@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.14
+
+### New Features
+
+- Separate generated API documentation from notebook display ([#50](https://github.com/AnswerDotAI/fastspec/pull/50)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.13
 
 ### New Features
