@@ -45,11 +45,14 @@ class OpFunc:
         self.__doc__ += '\n\nHTTP errors raise `fasttransport.errors.APIError`; inspect its `status_code` and message.'
         self.__doc__ += "\n\nA keyword argument that isn't a schema parameter, a call option or `stream` raises `TypeError`."
 
-    def _repr_markdown_(self):
+    def _reference(self):
         mode = 'await ' if is_async_callable(self) else ''
         params = ', '.join(self.__signature__.parameters)
         name = '.'.join([*(snake(g) for g in listify(self.group)), self.name])
         return f'`{mode}{name}({params})`\n\n{self.__doc__}'
+
+    def __pyskill_doc__(self): return self._reference()
+    def _repr_markdown_(self): return self._reference()
     __repr__ = _repr_markdown_
 
 # %% #87a1090a
@@ -204,9 +207,11 @@ class OpenAPIClient:
 
     def __dir__(self): return object.__dir__(self)
 
-    def _repr_markdown_(self):
-        res = "\n".join(f"- {k}/" for k in sorted(self.groups))
-        return res + '\n\nOverview only. Read `doc(client.group)` to inspect a resource group, or `client.full_docs()` for all operations.'
+    def _group_list(self): return '\n'.join(f'- {k}/' for k in sorted(self.groups))
+    def __pyskill_doc__(self):
+        return self._group_list() + '\n\nOverview only. Read `doc(client.group)` to inspect a resource group, or `client.full_docs()` for all operations.'
+
+    def _repr_markdown_(self): return self._group_list()
     __repr__ = _repr_markdown_
 
 # %% #b91338b1

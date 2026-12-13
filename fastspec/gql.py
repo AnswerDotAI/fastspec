@@ -123,14 +123,16 @@ class GqlSpec:
 class _TypeInfo:
     def __init__(self, types, nm): self._types, self._nm = types, nm
     def __dir__(self): return list(self._types[self._nm].get('fields', {}))
-    def __repr__(self):
+    def _describe(self):
         t = self._types[self._nm]
         res = [f'{self._nm} ({t["kind"]})'] + ([t['desc']] if t.get('desc') else [])
         if t['kind'] == 'ENUM': res += [f'  {k}: {v}' if v else f'  {k}' for k, v in t['values'].items()]
         elif t['kind'] == 'UNION': res.append('one of: ' + ', '.join(t['of']))
         else: res += [f'  {k}: {f["type"]}' + (f'  # {f["desc"]}' if f['desc'] else '') for k, f in t.get('fields', {}).items()]
         return '\n'.join(res)
+    def __repr__(self): return self._describe()
     def _repr_markdown_(self): return f'```text\n{self!r}\n```'
+    def __pyskill_doc__(self): return self._describe()
 
 class _TypeIdx:
     def __init__(self, types): self._types = types
@@ -243,20 +245,26 @@ def _q(self:GqlFrag): return '{ ' + self._qbody() + ' }'
 
 # %% #e72795c1
 @patch
-def __repr__(self:GqlFrag):
-    if self._isleaf() or self._steps[-1][2] is not None: return self._q()
+def _field_doc(self:GqlFrag):
     cur, fs = self._fieldinfo()
     nm = self._steps[-1][0]
     args = ', '.join(f'{k}: {v[0]}' + (f' = {v[2]}' if v[2] is not None else '') for k, v in fs['args'].items())
     res = [f'{nm}({args}) -> {fs["type"]}' if args else f'{nm} -> {fs["type"]}']
     if fs['desc']: res.append(fs['desc'])
     if argdocs := [f'  {k}: {v[1]}' for k, v in fs['args'].items() if v[1]]: res += ['args:'] + argdocs
-    if flds := self._c.spec.types[cur].get('fields', {}):
+    if flds := nested_idx(self._c.spec.types,cur,'fields'):
         res.append(f'fields of {cur}: ' + ' '.join(list(flds)[:20]) + (' ...' if len(flds) > 20 else ''))
     return '\n'.join(res)
 
 @patch
-def _repr_markdown_(self:GqlFrag): return f'```text\n{self!r}\n```\n\n{inspect.getdoc(type(self))}'
+def __repr__(self:GqlFrag):
+    return self._q() if self._isleaf() or self._steps[-1][2] is not None else self._field_doc()
+
+@patch
+def _repr_markdown_(self:GqlFrag): return f'```text\n{self!r}\n```'
+
+@patch
+def __pyskill_doc__(self:GqlFrag): return f'```text\n{self._field_doc()}\n```\n\n{inspect.getdoc(type(self))}'
 
 # %% #9c52696f
 def _unwrap(data, steps):

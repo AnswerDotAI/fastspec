@@ -58,6 +58,7 @@ class OpSpec:
 
     def __post_init__(self): object.__setattr__(self, '__doc__', self.mk_doc())
     def _repr_markdown_(self): return self.__doc__
+    def __pyskill_doc__(self): return self.__doc__
 
 # %% #b19151cc
 _http_verbs = {"get", "post", "put", "patch", "delete", "options", "head"}
