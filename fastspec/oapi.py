@@ -9,10 +9,11 @@ __all__ = ['OpFunc', 'op_func', 'SyncOpFunc', 'OpenAPIClient']
 
 # %% #632a2010
 import httpx2,json,mimetypes
-from urllib.parse import urljoin, quote
+from urllib.parse import quote
 from fastcore.utils import *
 from fastcore.meta import delegates
 from fastcore.aio import then
+from fastcore.net import norm_uds_url
 from fastcore.apisurface import snake, sanitized_params, mk_sig, mk_doc, mk_groups, full_docs as _full_docs
 
 from .spec import OpSpec, SpecParser
@@ -122,7 +123,7 @@ def _path(path, route_params={}):
 # %% #5f8425a6
 def _join_url(base, path):
     "Join base URL and path, ensuring correct slash handling."
-    return urljoin(base.rstrip("/") + "/", path.lstrip("/"))
+    return path if '://' in path else f"{norm_uds_url(base).rstrip('/')}/{path.lstrip('/')}"
 
 # %% #0296d943
 @patch
