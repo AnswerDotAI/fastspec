@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.15
+
+### New Features
+
+- Add Unix domain socket support to OpenAPIClient ([#51](https://github.com/AnswerDotAI/fastspec/pull/51)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.14
 
 ### New Features
