@@ -15,7 +15,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
 ]
-dependencies = ['fastcore>=2.3.20', 'fasttransport>=0.0.2']
+dependencies = ['fastcore>=2.3.21', 'fasttransport>=0.0.5']
 
 [project.optional-dependencies]
 dev = ['safepyrun>=0.2.3', 'pyskills>=0.0.47']
