@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastspec"
-dynamic = ["version"]
 description = "Dynamic OpenAPI, Discovery, and GraphQL spec client for Python — turn any API spec into a fully-typed async client with attribute chaining, streaming, and file uploads"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +15,7 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
 ]
 dependencies = ['fastcore>=2.3.21', 'fasttransport>=0.0.5']
+version = "0.2.16"
 
 [project.optional-dependencies]
 dev = ['safepyrun>=0.2.3', 'pyskills>=0.0.47']
@@ -23,9 +23,6 @@ dev = ['safepyrun>=0.2.3', 'pyskills>=0.0.47']
 [project.urls]
 Repository = "https://github.com/AnswerDotAI/fastspec"
 Documentation = "https://AnswerDotAI.github.io/fastspec/"
-
-[tool.setuptools.dynamic]
-version = {attr = "fastspec.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["fastspec"]
