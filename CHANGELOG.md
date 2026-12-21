@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.17
+
+### New Features
+
+- Use Fastcore's signature-based API documentation ([#53](https://github.com/AnswerDotAI/fastspec/pull/53)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.16
 
 ### Bug Fixes
