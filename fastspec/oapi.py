@@ -38,7 +38,7 @@ class OpFunc:
         self.__name__ = self.name
         self.summary  = op_spec.summary or f"{op_spec.verb} {op_spec.path}"
         self.__signature__ = mk_sig(op_spec, self.sparams, self.defaults)
-        self.__doc__       = mk_doc(self, self.__signature__, self.sparams) + _examples_doc(op_spec.body_examples)
+        self.__doc__       = mk_doc(self, self.__signature__) + _examples_doc(op_spec.body_examples)
         self.__doc__ += ('\n\nCall options (in addition to schema parameters): `headers_` adds HTTP headers; '
             '`query_` merges extra query entries; `body_` merges extra body fields; '
             '`raw_=True` returns the transport response without decoding it.')
