@@ -37,20 +37,16 @@ class OpSpec:
     media_url: str = "" # Resumable upload endpoint; set only on an upload twin
     
     def mk_doc(self):
-        rows = []
-        for f,v in vars(self).items():
-            if f not in ('param_types','param_defaults','param_docs','body_examples'): rows.append(f'| `{f}` | {v} |')
-        md = f'| Field | Value |\n|---|---|\n' + '\n'.join(rows)
-        all_params = self.route_params + self.query_params + self.body_params
-        if all_params:
-            md += f'\n\n| Param | Type | Default | Required | Description |\n|---|---|---|---|---|\n'
-            for p in all_params:
+        meta = ('param_types', 'param_defaults', 'param_docs', 'body_examples', '__doc__')
+        rows = [f'| `{f}` | {v} |' for f,v in vars(self).items() if f not in meta]
+        md = '| Field | Value |\n|---|---|\n' + '\n'.join(rows)
+        if params := self.params:
+            md += '\n\n| Param | Type | Default | Required | Description |\n|---|---|---|---|---|\n'
+            for p in params:
                 t = self.param_types.get(p, '')
-                t = t.__name__ if isinstance(t, type) else str(t)
                 d = self.param_defaults.get(p, '')
                 r = '✓' if p in self.required_params else ''
-                doc = self.param_docs.get(p, '')
-                md += f'| `{p}` | {t} | {d} | {r} | {doc} |\n'
+                md += f"| `{p}` | {getattr(t, '__name__', t)} | {d} | {r} | {self.param_docs.get(p, '')} |\n"
         return md
 
     @property
@@ -80,7 +76,7 @@ def _group_name(op_id: str, path: str, verb:str='', path_tags:list=None, op_tags
 # %% #21d5e9fa
 def _path_params(path: str):
     "Extract route params from /x/{id} paths."
-    return [snake(o.lstrip("+")) for o in _pat_path_param.findall(path)]
+    return [o.lstrip("+") for o in _pat_path_param.findall(path)]
 
 # %% #02589901
 def _resolve_ref(ref, spec):
@@ -115,6 +111,7 @@ def _schema_props_required(schema, spec):
     props = schema.get("properties", {})
     req = set(schema.get("required", []))
     if not req: req = {k for k,v in props.items() if isinstance(v, dict) and _pat_req.match(v.get("description", ""))}
+    props = {k:_resolve_obj(v, spec) for k,v in props.items()}
     for sub in schema.get("allOf", []):
         p, r = _schema_props_required(sub, spec)
         props = merge(props, p)
@@ -133,7 +130,6 @@ _text_media = {'application/json', 'application/xml', 'application/x-www-form-ur
 def _is_binary(schema, spec):
     "True when `schema` describes raw binary data (OpenAPI 3.0 `format: binary` or 3.1 binary `contentMediaType`)."
     if not isinstance(schema, dict): return False
-    schema = _resolve_obj(schema, spec)
     if schema.get("format") == "binary": return True
     mt = schema.get("contentMediaType")
     if mt and not schema.get("contentEncoding") and not mt.startswith("text/") and mt not in _text_media: return True
@@ -146,23 +142,20 @@ def _is_binary(schema, spec):
 def _schema_py_type(schema, spec):
     "Best-effort Python type from a JSON Schema fragment."
     if not isinstance(schema, dict): return None
-    schema = _resolve_obj(schema, spec)
     if _is_binary(schema, spec): return bytes
     t = schema.get("type")
     if isinstance(t, (list, L)): t = first(o for o in t if o != 'null')
     if t in _type_map: return _type_map[t]
     if t == "null": return type(None)
     for key in ("oneOf", "anyOf", "allOf"):
-        types = L(schema.get(key, [])).map(partial(_schema_py_type, spec=spec)).filter().unique()
-        non_none = [o for o in types if o is not type(None)]
-        if len(non_none) == 1: return non_none[0]
+        types = {_schema_py_type(_resolve_obj(s, spec), spec) for s in schema.get(key, ())} - {None, type(None)}
+        if len(types)==1: return types.pop()
 
 # %% #6f23c0d9
 _MISSING = object()
 
 def _prop_default(v, spec):
     "Get default value from a property schema, resolving refs and anyOf/oneOf."
-    v = _resolve_obj(v, spec)
     d = v.get("default", _MISSING)
     if d is not _MISSING: return d
     for key in ("anyOf", "oneOf"):
@@ -175,30 +168,29 @@ def _prop_default(v, spec):
     return _MISSING
 
 # %% #24bdad18
+def _parameters(params, spec):
+    route, query, req, types, docs, defaults = [], [], set(), {}, {}, {}
+    for (name,loc), p in params.items():
+        if loc=='path': route.append(name)
+        elif loc=='query': query.append(name)
+        if loc=='path' or (loc=='query' and p.get('required')): req.add(name)
+        if desc := _clean_desc(p.get('description')): docs[name] = desc
+        if isinstance(schema := p.get('schema', p), dict):
+            schema = _resolve_obj(schema, spec)
+            types[name] = _schema_py_type(schema, spec)
+            if 'schema' in p and (d := _prop_default(schema, spec)) is not _MISSING: defaults[name] = d
+    return AttrDict(route_params=route, query_params=query, required_params=req, param_types=types, param_docs=docs, param_defaults=defaults)
+
 def _collect_params(op, path_desc, spec):
-    "Collect route and query params from operation + path level params."
-    route, query, req, ptypes, pdocs, defaults = [], [], set(), {}, {}, {}
-    for p in op.get("parameters", []) + path_desc.get("parameters", []):
+    params = {}
+    for p in op.get('parameters', []) + path_desc.get('parameters', []):
         p = _resolve_obj(p, spec)
-        nm, where = str(p.get("name", "")).lstrip("+"), p.get("in")
-        if not nm: continue
-        if where == "path" and nm not in route: route.append(nm)
-        elif where == "query" and nm not in query:
-            query.append(nm)
-            if p.get("required"): req.add(nm)
-        sch = p.get("schema")
-        if isinstance(sch, dict):
-            ptypes[nm] = _schema_py_type(sch, spec)
-            d = _prop_default(sch, spec)
-            if d is not _MISSING: defaults[nm] = d
-        desc = _clean_desc(p.get("description"))
-        if desc: pdocs[nm] = desc
-    return AttrDict(route_params=route, query_params=query, required_params=req | set(route), param_types=ptypes, param_docs=pdocs, param_defaults=defaults)
+        if name := p.get('name'): params.setdefault((name.lstrip('+'),p.get('in')), p)
+    return _parameters(params, spec)
 
 # %% #b438a359
 def _prop_desc(v, spec):
     "Get description from a property schema, resolving refs and anyOf/oneOf."
-    v = _resolve_obj(v, spec)
     d = v.get("description")
     if d: return _clean_desc(d)
     for key in ("anyOf", "oneOf"):
@@ -210,28 +202,21 @@ def _prop_desc(v, spec):
 # %% #415c96a8
 ctypes = ("application/json", "application/x-www-form-urlencoded", "multipart/form-data")
 
+def _body_fields(props, spec):
+    return dict(param_types={k:_schema_py_type(v, spec) for k,v in props.items()},
+        param_docs={k:d for k,v in props.items() if (d := _prop_desc(v, spec))},
+        param_defaults={k:d for k,v in props.items() if (d := _prop_default(v, spec)) is not _MISSING})
+
 def _body_params(op, spec):
-    "Extract request JSON/body params from requestBody schema."
-    rb = _resolve_obj(op.get("requestBody", {}), spec)
-    content = rb.get("content", {})
-    ct = first((ct for ct in ctypes if ct in content), None)
+    content = _resolve_obj(op.get('requestBody', {}), spec).get('content', {})
+    ct = first(ct for ct in ctypes if ct in content)
     mt = content.get(ct) or {}
-    schema = mt.get("schema")
     exs = mt.get("examples") or ({"default": {"value": mt["example"]}} if "example" in mt else {})
-    bexs = {k: {"summary": r.get("summary",""), "value": r["value"]} for k,v in exs.items() if "value" in (r := _resolve_obj(v, spec))}
-    if not schema:
-        return AttrDict(body_params=[], file_params=[], required_params=set(), param_types={},
-            param_docs={}, param_defaults={}, request_content_type=ct, body_examples=bexs)
-    props, req = _schema_props_required(schema, spec)
-    fparams = [k for k,v in props.items() if _is_binary(v, spec)]
-    bparams = [k for k in props if k not in fparams]
-    ptypes = {k: _schema_py_type(v, spec) for k,v in props.items()}
-    pdocs = {k: d for k,v in props.items() if (d := _prop_desc(v, spec))}
-    defaults = {k: d for k,v in props.items() if (d := _prop_default(v, spec)) is not _MISSING}
-    # Params without a default or nullable type are required
-    # req |= {k for k in props if k not in defaults} # too aggressive doesn't match when spec is incomplete
-    return AttrDict(body_params=bparams, file_params=fparams, required_params=req, param_types=ptypes,
-        param_docs=pdocs, param_defaults=defaults, request_content_type=ct, body_examples=bexs)
+    examples = {k:dict(summary=r.get('summary',''), value=r['value']) for k,v in exs.items() if 'value' in (r := _resolve_obj(v, spec))}
+    props, req = _schema_props_required(mt.get('schema'), spec)
+    files = [k for k,v in props.items() if _is_binary(v, spec)]
+    return AttrDict(body_params=[k for k in props if k not in files], file_params=files, required_params=req,
+        request_content_type=ct, body_examples=examples, **_body_fields(props, spec))
 
 # %% #9ab326f7
 _pat_md_url = re.compile(r"\[[^\]]+\]\((https?://[^)\s]+)\)")
@@ -263,63 +248,39 @@ def _plain(v):
     return v
 
 # %% #112ac323
-def _dedupe_params(pdict, bpdict):
-    'If query/body params collide, prefer body params for the Python signature.'
-    route_s = {sanitize_param_name(p) for p in pdict.route_params}
-    bpdict.body_params = [p for p in bpdict.body_params if sanitize_param_name(p) not in route_s]
-    body_s = {sanitize_param_name(p) for p in bpdict.body_params}
-    pdict.query_params = [p for p in pdict.query_params if sanitize_param_name(p) not in route_s|body_s]
-    return pdict, bpdict
+def _op_params(path, params, body):
+    types = params.param_types | body.param_types
+    return dict(route_params=params.route_params or _path_params(path), query_params=params.query_params, body_params=body.body_params,
+        required_params=sorted(params.required_params | body.required_params), param_types={k:v for k,v in types.items() if v},
+        param_defaults=_plain(params.param_defaults | body.param_defaults), param_docs=params.param_docs | body.param_docs)
 
 def openapi_to_ops(spec, group_func=None):
-    "Convert OpenAPI-like dict to OpSpec list."
-    res = []
-    for path, path_desc in spec.paths.items():
-        path_tags = path_desc.get('tags', [])
-        for verb, op in path_desc.items():
-            if verb.lower() not in _http_verbs: continue
-            op_tags = op.get('tags', [])
-            op_id = str(op.get("operationId") or f"{verb}_{path}")
-            group, name = (group_func or _group_name)(op_id, path, verb, path_tags, op_tags)
-            pdict, bpdict = _collect_params(op, path_desc, spec), _body_params(op, spec)
-            pdict, bpdict = _dedupe_params(pdict, bpdict)
-            res.append(OpSpec(group=group, name=name, path=path, verb=verb.upper(), summary=str(op.get("summary") or ""),
-                route_params=pdict.route_params or _path_params(path), query_params=pdict.query_params,
-                body_params=bpdict.body_params, file_params=bpdict.file_params, request_content_type=bpdict.request_content_type or "",
-                required_params=sorted(pdict.required_params | bpdict.required_params),
-                param_types={k:v for k,v in merge(pdict.param_types, bpdict.param_types).items() if v},
-                param_defaults=_plain(merge(pdict.param_defaults, bpdict.param_defaults)), param_docs=merge(pdict.param_docs, bpdict.param_docs),
-                docs_url=_op_docs_url(op) or "", body_examples=_plain(bpdict.body_examples)))
-    return res
+    "Convert an OpenAPI spec to a list of operations."
+    group_func = group_func or _group_name
+
+    def operation(path, desc, verb, op):
+        op_id = str(op.get('operationId') or f'{verb}_{path}')
+        group, name = group_func(op_id, path, verb, desc.get('tags', []), op.get('tags', []))
+        params, body = _collect_params(op, desc, spec), _body_params(op, spec)
+        # A route parameter takes precedence over a body parameter, then a query parameter.
+        taken = {sanitize_param_name(p) for p in params.route_params}
+        body.body_params = [p for p in body.body_params if sanitize_param_name(p) not in taken]
+        taken.update(map(sanitize_param_name, body.body_params))
+        params.query_params = [p for p in params.query_params if sanitize_param_name(p) not in taken]
+        return OpSpec(group, name, path, verb.upper(), str(op.get('summary') or ''), **_op_params(path, params, body),
+            file_params=body.file_params, request_content_type=body.request_content_type or '',
+            docs_url=_op_docs_url(op) or '', body_examples=_plain(body.body_examples))
+
+    return [operation(path, desc, verb, op) for path,desc in spec['paths'].items() for verb,op in desc.items() if verb.lower() in _http_verbs]
 
 # %% #78ea6617
-def _discovery_collect_params(m, spec):
-    "Collect route and query params from a Discovery method dict, merging in the spec's global `parameters`."
-    route, query, req, ptypes, pdocs, defaults = [], [], set(), {}, {}, {}
-    params = dict(m.get("parameters") or {})
-    for nm, pd in (spec.get("parameters") or {}).items(): params.setdefault(nm, pd)
-    for nm, pd in params.items():
-        if not isinstance(pd, dict): continue
-        loc = str(pd.get("location") or "")
-        if loc == "path" and nm not in route: route.append(nm)
-        elif loc == "query" and nm not in query:
-            query.append(nm)
-            if pd.get("required"): req.add(nm)
-        ptypes[nm] = _schema_py_type(pd, spec)
-        desc = _clean_desc(pd.get("description"))
-        if desc: pdocs[nm] = desc
-    return AttrDict(route_params=route, query_params=query, required_params=req | set(route), param_types=ptypes, param_docs=pdocs, param_defaults=defaults)
-
-def _discovery_body_params(m, schemas, spec):
-    "Extract body params from a Discovery method's request field."
-    req_obj = m.get("request", {})
-    ref = req_obj.get("$ref")
-    schema = schemas.get(ref, {}) if ref else req_obj
-    props, req = _schema_props_required(schema, spec)
-    ptypes = {k: _schema_py_type(v, spec) for k,v in props.items()}
-    pdocs = {k: d for k,v in props.items() if (d := _prop_desc(v, spec))}
-    defaults = {k: d for k,v in props.items() if (d := _prop_default(v, spec)) is not _MISSING}
-    return AttrDict(body_params=list(props), required_params=req, param_types=ptypes, param_docs=pdocs, param_defaults=defaults)
+def _discovery_params(m, spec):
+    params = dict(m.get('parameters') or {})
+    for name,p in (spec.get('parameters') or {}).items(): params.setdefault(name, p)
+    fields = _parameters({(name,p.get('location')):p for name,p in params.items() if isinstance(p, dict)}, spec)
+    props, req = _schema_props_required(m.get('request'), spec)
+    body = AttrDict(body_params=list(props), required_params=req, **_body_fields(props, spec))
+    return _op_params(m['path'], fields, body)
 
 # %% #54e889f2
 _media_docs = dict(media='Content to upload: bytes, a path, or a file-like', media_type='Content type of `media` (guessed from a path or a `name` in the body, else `application/octet-stream`)')
@@ -333,26 +294,18 @@ def _media_twin(op, m, root):
 
 def discovery_to_ops(spec):
     "Convert Google Discovery spec to OpSpec list."
-    schemas = spec.get("schemas", {})
-    ops = []
-    def walk(res, group):
-        for mname, m in res.get("methods", {}).items():
-            verb = m.get("httpMethod", "").upper()
-            if verb.lower() not in _http_verbs: continue
-            path = m.get("path")
-            pdict = _discovery_collect_params(m, spec)
-            bpdict = _discovery_body_params(m, schemas, spec)
-            op = OpSpec(group=group, name=snake(mname), path=path, verb=verb, summary=_clean_desc(m.get("description", "")),
-                route_params=pdict.route_params or _path_params(path), query_params=pdict.query_params, body_params=bpdict.body_params,
-                required_params=sorted(pdict.required_params | bpdict.required_params),
-                param_types={k:v for k,v in merge(pdict.param_types, bpdict.param_types).items() if v},
-                param_defaults=_plain(merge(pdict.param_defaults, bpdict.param_defaults)), param_docs=merge(pdict.param_docs, bpdict.param_docs),
-                docs_url=str(m.get("documentationLink", "")))
-            ops.append(op)
-            if twin := _media_twin(op, m, spec.get('rootUrl', '')): ops.append(twin)
-        for rname, child in res.get("resources", {}).items(): walk(child, group + [rname])
-    for rname, res in spec.get("resources", {}).items(): walk(res, [rname])
-    return ops
+    def walk(resources, group):
+        for rname,res in resources.items():
+            names = group + [rname]
+            for mname,m in res.get('methods', {}).items():
+                verb = m.get('httpMethod', '')
+                if verb.lower() not in _http_verbs: continue
+                op = OpSpec(names, snake(mname), m['path'], verb.upper(), _clean_desc(m.get('description')),
+                    docs_url=str(m.get('documentationLink', '')), **_discovery_params(m, spec))
+                yield op
+                if twin := _media_twin(op, m, spec.get('rootUrl', '')): yield twin
+            yield from walk(res.get('resources', {}), names)
+    return list(walk(spec.get('resources', {}), []))
 
 # %% #6044e333
 class SpecParser:

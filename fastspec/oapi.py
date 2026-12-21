@@ -32,6 +32,7 @@ class OpFunc:
         store_attr()
         self.defaults      = ifnone(defaults, {})
         self.sparams       = sanitized_params(op_spec.params)
+        self._original = {alias:name for name,alias in self.sparams.items()}
         for o in ('name group path verb route_params query_params body_params request_content_type '
             'file_params docs_url media_url required_params param_docs').split(): setattr(self, o, getattr(op_spec, o))
         self.__name__ = self.name
@@ -69,13 +70,13 @@ async def __call__(self:OpFunc, *args, **kwargs):
 @patch
 def _bind(self:OpFunc, args, kwargs):
     'Bind positional args to params without an explicit value or client default.'
-    rsp = {v:k for k,v in self.sparams.items()}
-    covered = {k for k,v in self.defaults.items() if v is not UNSET}
-    flds = [o for o in self.__signature__.parameters if kwargs.get(o, UNSET) is UNSET and rsp.get(o,o) not in covered]
-    if len(args) > len(flds):
-        cov = [o for o in self.__signature__.parameters if rsp.get(o,o) in covered]
-        raise TypeError(f"{self.name}: too many positional args; {', '.join(cov)} are covered by client defaults -- pass by keyword to override")
-    for a,b in zip(args, flds): kwargs[b] = a
+    if not args: return kwargs
+    names = self.__signature__.parameters
+    covered = [k for k in names if self.defaults.get(self._original[k], UNSET) is not UNSET]
+    free = [k for k in names if k not in covered and kwargs.get(k, UNSET) is UNSET]
+    if len(args) > len(free):
+        raise TypeError(f"{self.name}: too many positional args; {', '.join(covered)} are covered by client defaults -- pass by keyword to override")
+    kwargs.update(zip(free, args))
     return kwargs
 
 # %% #9327d89c
@@ -87,11 +88,10 @@ def _file_arg(v):
 @patch
 def _split(self:OpFunc, kwargs):
     "Split kwargs into route/query/body/files + control kwargs."
-    rsparams = {v:k for k,v in self.sparams.items()}
-    bad = [k for k in kwargs if k not in ('headers_', 'query_', 'body_', 'raw_', 'stream') and rsparams.get(k, k) not in self.op_spec.params]
+    bad = [k for k in kwargs if k not in ('headers_', 'query_', 'body_', 'raw_', 'stream') and self._original.get(k, k) not in self.sparams]
     if bad: raise TypeError(f"{self.name}() got unexpected keyword arguments: {', '.join(bad)}")
     params = {k:v for k,v in self.defaults.items() if v is not UNSET}
-    params.update((rsparams.get(k, k), v) for k,v in kwargs.items() if v is not UNSET)
+    params.update((self._original.get(k, k), v) for k,v in kwargs.items() if v is not UNSET)
     stream = params.get("stream", False)
     headers = kwargs.pop("headers_", {})
 
@@ -110,15 +110,12 @@ def _split(self:OpFunc, kwargs):
     return stream, headers, route, query, body, files
 
 # %% #7b604f4e
-def _path(path, route_params={}):
+def _path(path, route_params=None):
     "Apply route params to path template."
     if not route_params: return path
-    for k,v in route_params.items():
-        s = str(v)
-        safe = "/" if "/" in s else ""
-        path = path.replace("{" + k + "}", quote(s, safe=safe))
-        path = path.replace("{+" + k + "}", quote(str(v), safe="/"))
-    return re.sub(r"\{\+([^}]+)\}", lambda m: "{" + m.group(1) + "}", path)
+    path = path.replace('{+', '{')
+    for k,v in route_params.items(): path = path.replace('{'+k+'}', quote(str(v)))
+    return path
 
 # %% #5f8425a6
 def _join_url(base, path):
