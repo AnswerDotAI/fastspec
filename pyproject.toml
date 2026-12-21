@@ -15,7 +15,7 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
 ]
 dependencies = ['fastcore>=2.3.21', 'fasttransport>=0.0.5']
-version = "0.2.16"
+version = "0.2.17"
 
 [project.optional-dependencies]
 dev = ['safepyrun>=0.2.3', 'pyskills>=0.0.47', 'pycachy>=0.0.25']
