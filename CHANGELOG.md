@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.16
+
+### Bug Fixes
+
+- Honor operation overrides and path parameter names ([#52](https://github.com/AnswerDotAI/fastspec/pull/52)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.15
 
 ### New Features
