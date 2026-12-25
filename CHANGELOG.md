@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.18
+
+### Bug Fixes
+
+- Report GraphQL introspection errors before saving a schema ([#54](https://github.com/AnswerDotAI/fastspec/pull/54)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.17
 
 ### New Features
