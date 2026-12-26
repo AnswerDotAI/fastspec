@@ -294,7 +294,7 @@ async def _batch1(self:GqlClient, frags):
     if res.get('data') is None or any(not e.get('path') for e in res.get('errors', [])):
         raise GqlError(res.get('errors', [dict(message='no data')]), res.get('data'))
     data = dict2obj(res['data'])
-    return [None if data[f'r{i}'] is None else _unwrap({f._steps[0][0]: data[f'r{i}']}, f._steps) for i, f in enumerate(frags)]
+    return [_unwrap(data[f'r{i}'], f._steps[1:]) for i,f in enumerate(frags)]
 
 @patch
 async def batch(self:GqlClient, *frags, chunk=None):
