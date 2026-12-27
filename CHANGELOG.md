@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.19
+
+### Bug Fixes
+
+- Require every path parameter, including those omitted from the schema ([#55](https://github.com/AnswerDotAI/fastspec/pull/55)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.18
 
 ### Bug Fixes
