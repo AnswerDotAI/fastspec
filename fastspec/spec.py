@@ -168,7 +168,8 @@ def _prop_default(v, spec):
     return _MISSING
 
 # %% #24bdad18
-def _parameters(params, spec):
+def _parameters(params, spec, path):
+    for name in _path_params(path): params.setdefault((name, 'path'), {})
     route, query, req, types, docs, defaults = [], [], set(), {}, {}, {}
     for (name,loc), p in params.items():
         if loc=='path': route.append(name)
@@ -181,12 +182,12 @@ def _parameters(params, spec):
             if 'schema' in p and (d := _prop_default(schema, spec)) is not _MISSING: defaults[name] = d
     return AttrDict(route_params=route, query_params=query, required_params=req, param_types=types, param_docs=docs, param_defaults=defaults)
 
-def _collect_params(op, path_desc, spec):
+def _collect_params(op, path_desc, spec, path=''):
     params = {}
     for p in op.get('parameters', []) + path_desc.get('parameters', []):
         p = _resolve_obj(p, spec)
         if name := p.get('name'): params.setdefault((name.lstrip('+'),p.get('in')), p)
-    return _parameters(params, spec)
+    return _parameters(params, spec, path)
 
 # %% #b438a359
 def _prop_desc(v, spec):
@@ -248,9 +249,9 @@ def _plain(v):
     return v
 
 # %% #112ac323
-def _op_params(path, params, body):
+def _op_params(params, body):
     types = params.param_types | body.param_types
-    return dict(route_params=params.route_params or _path_params(path), query_params=params.query_params, body_params=body.body_params,
+    return dict(route_params=params.route_params, query_params=params.query_params, body_params=body.body_params,
         required_params=sorted(params.required_params | body.required_params), param_types={k:v for k,v in types.items() if v},
         param_defaults=_plain(params.param_defaults | body.param_defaults), param_docs=params.param_docs | body.param_docs)
 
@@ -261,13 +262,13 @@ def openapi_to_ops(spec, group_func=None):
     def operation(path, desc, verb, op):
         op_id = str(op.get('operationId') or f'{verb}_{path}')
         group, name = group_func(op_id, path, verb, desc.get('tags', []), op.get('tags', []))
-        params, body = _collect_params(op, desc, spec), _body_params(op, spec)
+        params, body = _collect_params(op, desc, spec, path), _body_params(op, spec)
         # A route parameter takes precedence over a body parameter, then a query parameter.
         taken = {sanitize_param_name(p) for p in params.route_params}
         body.body_params = [p for p in body.body_params if sanitize_param_name(p) not in taken]
         taken.update(map(sanitize_param_name, body.body_params))
         params.query_params = [p for p in params.query_params if sanitize_param_name(p) not in taken]
-        return OpSpec(group, name, path, verb.upper(), str(op.get('summary') or ''), **_op_params(path, params, body),
+        return OpSpec(group, name, path, verb.upper(), str(op.get('summary') or ''), **_op_params(params, body),
             file_params=body.file_params, request_content_type=body.request_content_type or '',
             docs_url=_op_docs_url(op) or '', body_examples=_plain(body.body_examples))
 
@@ -277,10 +278,10 @@ def openapi_to_ops(spec, group_func=None):
 def _discovery_params(m, spec):
     params = dict(m.get('parameters') or {})
     for name,p in (spec.get('parameters') or {}).items(): params.setdefault(name, p)
-    fields = _parameters({(name,p.get('location')):p for name,p in params.items() if isinstance(p, dict)}, spec)
+    fields = _parameters({(name,p.get('location')):p for name,p in params.items() if isinstance(p, dict)}, spec, m['path'])
     props, req = _schema_props_required(m.get('request'), spec)
     body = AttrDict(body_params=list(props), required_params=req, **_body_fields(props, spec))
-    return _op_params(m['path'], fields, body)
+    return _op_params(fields, body)
 
 # %% #54e889f2
 _media_docs = dict(media='Content to upload: bytes, a path, or a file-like', media_type='Content type of `media` (guessed from a path or a `name` in the body, else `application/octet-stream`)')

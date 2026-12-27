@@ -26,19 +26,19 @@ fastspec supports both OpenAPI (JSON/YAML) and Google Discovery specs:
 from fastcore.utils import *
 from fastspec.oapi import *
 from fastspec.spec import *
-import json, yaml
+import yaml
 ```
 
 ```python
 specs_path = Path('../specs/')
 
-# OpenAPI specs (Anthropic, OpenAI, GitHub, Stripe)
-ant_spec  = SpecParser.from_openapi(dict2obj(yaml.safe_load((specs_path/'anthropic.yml').read_text())))
-oai_spec  = SpecParser.from_openapi(dict2obj(yaml.safe_load((specs_path/'openai.with-code-samples.yml').read_text())))
-gh_spec   = SpecParser.from_openapi(dict2obj(json.loads((specs_path/'github.json').read_text())))
+# OpenAPI specs (Anthropic, OpenAI, GitHub)
+ant_spec  = SpecParser.from_openapi(yaml.safe_load((specs_path/'anthropic.yml').read_text()))
+oai_spec  = SpecParser.from_openapi(yaml.safe_load((specs_path/'openai.with-code-samples.yml').read_text()))
+gh_spec   = SpecParser.from_openapi((specs_path/'github.json').read_json())
 
 # Google Discovery spec (Gemini)
-gem_spec  = SpecParser.from_discovery(dict2obj(json.loads((specs_path/'gemini.json').read_text())))
+gem_spec  = SpecParser.from_discovery((specs_path/'gemini.json').read_json())
 
 ant_spec, oai_spec, gh_spec, gem_spec
 ```

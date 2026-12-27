@@ -166,8 +166,9 @@ class GqlClient:
 
     def __getattr__(self, k):
         if k.startswith('_') or k in ('spec', 'url', 'transport'): raise AttributeError(k)
-        if k not in self.spec.types[self.spec.query]['fields']: raise AttributeError(f'no query field {k!r}')
-        return GqlFrag(self, ((k, {}, None),))
+        fields = self.spec.types[self.spec.query]['fields']
+        if k not in fields: raise AttributeError(f'no query field {k!r}')
+        return GqlFrag(self, ((k, fields[k], {}),))
 
     def __dir__(self): return list(self.spec.types[self.spec.query]['fields'])
 
@@ -201,45 +202,34 @@ class GqlFrag:
 
     Add attributes to select nested fields. Call with keyword arguments to bind field arguments. Pass a selection string for branching selections. A raw selection ends attribute chaining. Use `xdir(fragment)` to list fields and `client.t.TypeName` to inspect schema types. Await a scalar or enum field, or a fragment with a selection, to execute it.
     """
-    def __init__(self, client, steps): self._c, self._steps = client, steps
+    def __init__(self, client, steps, raw=None):
+        self._c, self._steps, self._raw = client, steps, raw
+        self._curtype = _basetype(steps[-1][1]['type'])
 
-    def _fieldinfo(self, i=None):
-        "The (result type name, field spec) at step `i` (default last), walking from the query root"
-        types = self._c.spec.types
-        cur, fs = self._c.spec.query, None
-        for nm, _, _ in (self._steps if i is None else self._steps[:i+1]):
-            fs = types[cur]['fields'][nm]
-            cur = _basetype(fs['type'])
-        return cur, fs
-
-    def _curtype(self): return self._fieldinfo()[0]
     def _isleaf(self):
-        t = self._c.spec.types.get(self._curtype())
+        t = self._c.spec.types.get(self._curtype)
         return t is None or t['kind'] in ('SCALAR', 'ENUM')
 
     def __getattr__(self, k):
         if k.startswith('_'): raise AttributeError(k)
-        if self._steps[-1][2] is not None: raise AttributeError('cannot chain past a raw selection')
-        flds = self._c.spec.types[self._curtype()].get('fields', {})
-        if k not in flds: raise AttributeError(f'{self._curtype()} has no field {k!r}; xdir this fragment to list fields')
-        return GqlFrag(self._c, self._steps + ((k, {}, None),))
+        if self._raw is not None: raise AttributeError('cannot chain past a raw selection')
+        fields = self._c.spec.types[self._curtype].get('fields', {})
+        if k not in fields: raise AttributeError(f'{self._curtype} has no field {k!r}; xdir this fragment to list fields')
+        return GqlFrag(self._c, self._steps + ((k, fields[k], {}),))
 
-    def __call__(self, raw=None, **kw):
-        nm, args, _ = self._steps[-1]
-        return GqlFrag(self._c, self._steps[:-1] + ((nm, {**args, **kw}, raw),))
+    def __call__(self, raw=None, **kwargs):
+        nm, field, args = self._steps[-1]
+        return GqlFrag(self._c, self._steps[:-1] + ((nm, field, args|kwargs),), raw)
 
-    def __dir__(self): return list(self._c.spec.types[self._curtype()].get('fields', {}))
+    def __dir__(self): return list(self._c.spec.types[self._curtype].get('fields', {}))
 
 # %% #60ecbb53
 @patch
 def _qbody(self:GqlFrag):
-    types, out = self._c.spec.types, ''
-    for i in range(len(self._steps) - 1, -1, -1):
-        nm, args, raw = self._steps[i]
-        s = nm + _fmt_args(args, self._fieldinfo(i)[1]['args'], types)
-        if raw: s += ' { ' + raw + ' }'
-        elif out: s += ' { ' + out + ' }'
-        out = s
+    out = self._raw
+    for nm, field, args in reversed(self._steps):
+        s = nm + _fmt_args(args, field['args'], self._c.spec.types)
+        out = f'{s} {{ {out} }}' if out else s
     return out
 
 @patch
@@ -248,8 +238,8 @@ def _q(self:GqlFrag): return '{ ' + self._qbody() + ' }'
 # %% #e72795c1
 @patch
 def _field_doc(self:GqlFrag):
-    cur, fs = self._fieldinfo()
-    nm = self._steps[-1][0]
+    nm, fs, _ = self._steps[-1]
+    cur = self._curtype
     args = ', '.join(f'{k}: {v[0]}' + (f' = {v[2]}' if v[2] is not None else '') for k, v in fs['args'].items())
     res = [f'{nm}({args}) -> {fs["type"]}' if args else f'{nm} -> {fs["type"]}']
     if fs['desc']: res.append(fs['desc'])
@@ -260,7 +250,7 @@ def _field_doc(self:GqlFrag):
 
 @patch
 def __repr__(self:GqlFrag):
-    return self._q() if self._isleaf() or self._steps[-1][2] is not None else self._field_doc()
+    return self._q() if self._isleaf() or self._raw is not None else self._field_doc()
 
 @patch
 def _repr_markdown_(self:GqlFrag): return f'```text\n{self!r}\n```'
@@ -270,18 +260,17 @@ def __pyskill_doc__(self:GqlFrag): return f'```text\n{self._field_doc()}\n```\n\
 
 # %% #9c52696f
 def _unwrap(data, steps):
-    for i, (nm, _, raw) in enumerate(steps):
+    for i, (nm, _, _) in enumerate(steps):
         if data is None: return None
         if isinstance(data, (list, L)): return L(_unwrap(o, steps[i:]) for o in data)
         data = data[nm]
-        if raw: break
     return data
 
 @patch
 def __await__(self:GqlFrag):
     async def _go():
-        if not self._isleaf() and self._steps[-1][2] is None:
-            raise TypeError(f'{self._curtype()} needs a selection: chain to a leaf field, or call with raw GraphQL text')
+        if not self._isleaf() and self._raw is None:
+            raise TypeError(f'{self._curtype} needs a selection: chain to a leaf field, or call with raw GraphQL text')
         return _unwrap(await self._c(self._q()), self._steps)
     return _go().__await__()
 
