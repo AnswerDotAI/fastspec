@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.20
+
+### New Features
+
+- Send JSON and named files in multipart requests and render operation help on demand ([#56](https://github.com/AnswerDotAI/fastspec/pull/56)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.19
 
 ### Bug Fixes
