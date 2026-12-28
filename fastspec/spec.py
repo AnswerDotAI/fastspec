@@ -37,7 +37,7 @@ class OpSpec:
     media_url: str = "" # Resumable upload endpoint; set only on an upload twin
     
     def mk_doc(self):
-        meta = ('param_types', 'param_defaults', 'param_docs', 'body_examples', '__doc__')
+        meta = ('param_types', 'param_defaults', 'param_docs', 'body_examples')
         rows = [f'| `{f}` | {v} |' for f,v in vars(self).items() if f not in meta]
         md = '| Field | Value |\n|---|---|\n' + '\n'.join(rows)
         if params := self.params:
@@ -52,9 +52,8 @@ class OpSpec:
     @property
     def params(self): return self.route_params + self.query_params + self.body_params + self.file_params + (['media', 'media_type'] if self.media_url else [])
 
-    def __post_init__(self): object.__setattr__(self, '__doc__', self.mk_doc())
-    def _repr_markdown_(self): return self.__doc__
-    def __pyskill_doc__(self): return self.__doc__
+    __doc__ = property(mk_doc)
+    _repr_markdown_ = __pyskill_doc__ = mk_doc
 
 # %% #b19151cc
 _http_verbs = {"get", "post", "put", "patch", "delete", "options", "head"}

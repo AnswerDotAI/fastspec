@@ -27,25 +27,33 @@ def _examples_doc(exs):
     if not exs: return ''
     return '\n\nExamples:' + ''.join(f"\n- {v.get('summary') or k}:\n```json\n{json.dumps(v['value'], indent=2)}\n```" for k,v in exs.items())
 
-class OpFunc:
+class OpFunc(GetAttr):
+    _default = 'op_spec'
+
     def __init__(self, op_spec, client, base_url, form_encoder=None, defaults=None):
+        defaults = ifnone(defaults, {})
         store_attr()
-        self.defaults      = ifnone(defaults, {})
-        self.sparams       = sanitized_params(op_spec.params)
+        self.sparams = sanitized_params(op_spec.params)
         self._original = {alias:name for name,alias in self.sparams.items()}
-        for o in ('name group path verb route_params query_params body_params request_content_type '
-            'file_params docs_url media_url required_params param_docs').split(): setattr(self, o, getattr(op_spec, o))
-        self.__name__ = self.name
-        self.summary  = op_spec.summary or f"{op_spec.verb} {op_spec.path}"
-        self.__signature__ = mk_sig(op_spec, self.sparams, self.defaults)
-        self.__doc__       = mk_doc(self, self.__signature__) + _examples_doc(op_spec.body_examples)
-        self.__doc__ += ('\n\nCall options (in addition to schema parameters): `headers_` adds HTTP headers; '
+        self.__name__ = op_spec.name
+        self.__signature__ = mk_sig(op_spec, self.sparams, defaults)
+
+    @property
+    def summary(self): return self.op_spec.summary or f"{self.verb} {self.path}"
+
+    def mk_doc(self):
+        doc = mk_doc(self, self.__signature__) + _examples_doc(self.body_examples)
+        doc += ('\n\nCall options (in addition to schema parameters): `headers_` adds HTTP headers; '
             '`query_` merges extra query entries; `body_` merges extra body fields; '
             '`raw_=True` returns the transport response without decoding it.')
-        self.__doc__ += ('\n\n`stream=True` returns an async iterator after awaiting the call. It cannot be combined with `raw_=True`.'
+        doc += ('\n\n`stream=True` returns an async iterator after awaiting the call. It cannot be combined with `raw_=True`.'
             if is_async_callable(self) else '\n\nStreaming requires an async client.')
-        self.__doc__ += '\n\nHTTP errors raise `fasttransport.errors.APIError`; inspect its `status_code` and message.'
-        self.__doc__ += "\n\nA keyword argument that isn't a schema parameter, a call option or `stream` raises `TypeError`."
+        doc += '\n\nHTTP errors raise `fasttransport.errors.APIError`; inspect its `status_code` and message.'
+        return doc + "\n\nA keyword argument that isn't a schema parameter, a call option or `stream` raises `TypeError`."
+
+    __doc__ = property(mk_doc)
+    # Python gives each subclass its own __doc__, hiding the base property.
+    def __init_subclass__(cls): cls.__doc__ = property(cls.mk_doc)
 
     def _reference(self):
         mode = 'await ' if is_async_callable(self) else ''
@@ -53,9 +61,7 @@ class OpFunc:
         name = '.'.join([*(snake(g) for g in listify(self.group)), self.name])
         return f'`{mode}{name}({params})`\n\n{self.__doc__}'
 
-    def __pyskill_doc__(self): return self._reference()
-    def _repr_markdown_(self): return self._reference()
-    __repr__ = _repr_markdown_
+    __repr__ = _repr_markdown_ = __pyskill_doc__ = _reference
 
 # %% #87a1090a
 @patch
@@ -123,12 +129,20 @@ def _join_url(base, path):
     return path if '://' in path else f"{norm_uds_url(base).rstrip('/')}/{path.lstrip('/')}"
 
 # %% #0296d943
+def _form_part(v):
+    "A multipart part for `v`: files unchanged, text and bytes as they are, anything else as JSON"
+    if isinstance(v, (tuple, Path)) or hasattr(v, 'read'): return _file_arg(v)
+    if isinstance(v, (str, bytes)): return None, v
+    return None, json.dumps(v), 'application/json' if isinstance(v, dict) else None
+
 @patch
 def _prep(self:OpFunc, args, kwargs):
     "Resolve call args to (stream, url, headers, query, route, request kwargs)."
     stream, headers, route, query, body, files = self._split(self._bind(args, kwargs))
     url = _join_url(self.base_url, _path(self.path, route_params=route))
-    if files: kw = dict(body=None, files=files, data=self.form_encoder(body) or None)
+    if files or self.request_content_type == "multipart/form-data":
+        fields = [(k, _form_part(o)) for k,v in self.form_encoder(body or {}).items() for o in (v if isinstance(v, (list, L)) else [v]) if o is not None]
+        kw = dict(body=None, files=fields+files)
     elif self.request_content_type == "application/x-www-form-urlencoded": kw = dict(body=None, data=self.form_encoder(body))
     else: kw = dict(body=body)
     if kwargs.get("raw_"): kw["raw"] = True
