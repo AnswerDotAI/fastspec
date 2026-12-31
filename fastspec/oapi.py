@@ -8,17 +8,17 @@ Docs: https://AnswerDotAI.github.io/fastspec/oapi.md"""
 __all__ = ['OpFunc', 'op_func', 'SyncOpFunc', 'OpenAPIClient']
 
 # %% #632a2010
-import httpx2,json,mimetypes
-from urllib.parse import quote
+import httpx2, json, mimetypes
+from contextlib import contextmanager
+from functools import cache
+from itertools import count
+from urllib.parse import parse_qsl, quote, urlsplit
 from fastcore.utils import *
-from fastcore.meta import delegates
-from fastcore.aio import then
-from fastcore.net import norm_uds_url
+from fastcore.aio import run_sync, iter_sync
+from fastcore.net import norm_uds_url, split_uds_url
 from fastcore.apisurface import snake, sanitized_params, mk_sig, mk_doc, mk_groups, full_docs as _full_docs
 
-from .spec import OpSpec, SpecParser
-from fasttransport.core import AsyncTransport,SyncTransport
-from fasttransport.errors import APIError
+from fasttransport.core import AsyncTransport, SyncTransport
 
 
 # %% #6b2f1057
@@ -30,7 +30,7 @@ def _examples_doc(exs):
 class OpFunc(GetAttr):
     _default = 'op_spec'
 
-    def __init__(self, op_spec, client, base_url, form_encoder=None, defaults=None):
+    def __init__(self, op_spec, client, base_url, form_encoder=None, defaults=None, next_page=None):
         defaults = ifnone(defaults, {})
         store_attr()
         self.sparams = sanitized_params(op_spec.params)
@@ -42,14 +42,18 @@ class OpFunc(GetAttr):
     def summary(self): return self.op_spec.summary or f"{self.verb} {self.path}"
 
     def mk_doc(self):
-        doc = mk_doc(self, self.__signature__) + _examples_doc(self.body_examples)
-        doc += ('\n\nCall options (in addition to schema parameters): `headers_` adds HTTP headers; '
-            '`query_` merges extra query entries; `body_` merges extra body fields; '
-            '`raw_=True` returns the transport response without decoding it.')
-        doc += ('\n\n`stream=True` returns an async iterator after awaiting the call. It cannot be combined with `raw_=True`.'
-            if is_async_callable(self) else '\n\nStreaming requires an async client.')
-        doc += '\n\nHTTP errors raise `fasttransport.errors.APIError`; inspect its `status_code` and message.'
-        return doc + "\n\nA keyword argument that isn't a schema parameter, a call option or `stream` raises `TypeError`."
+        async_ = is_async_callable(self)
+        stream_doc = 'an async iterator after awaiting the call' if async_ else 'an iterator over parsed events'
+        pages_doc = f"\n\n`pages(*args, max_pages_=None, **kwargs)` yields whole responses sequentially{' with `async for`' if async_ else ''}." if self.next_page is not None else ''
+        return rf"""{mk_doc(self, self.__signature__) + _examples_doc(self.body_examples)}
+
+Call options (in addition to schema parameters): `headers_` adds HTTP headers; `query_` merges extra query entries; `body_` merges extra body fields; `raw_=True` returns the transport response without decoding it.
+
+`stream=True` returns {stream_doc}. It cannot be combined with `raw_=True`.{pages_doc}
+
+HTTP errors raise `fasttransport.errors.APIError`; inspect its `status_code` and message.
+
+A keyword argument that isn't a schema parameter, a call option or `stream` raises `TypeError`."""
 
     __doc__ = property(mk_doc)
     # Python gives each subclass its own __doc__, hiding the base property.
@@ -66,24 +70,26 @@ class OpFunc(GetAttr):
 # %% #87a1090a
 @patch
 async def __call__(self:OpFunc, *args, **kwargs):
-    stream, url, headers, query, route, kw = self._prep(args, kwargs)
-    if stream: return self._stream(url, headers=headers, query=query, **kw)
-    if not self.media_url: return await self._request(url, headers=headers, query=query, **kw)
-    try: return await self._upload(kwargs.get('media'), kwargs.get('media_type'), headers=headers, query=query, route=route, body=kw['body'])
-    except Exception as e: self._raise_with_context(e)
+    req = self._prep(args, kwargs)
+    if req.stream: return self._stream(req)
+    if self.media_url:
+        with self._raise_with_context(): return await self._upload(req)
+    return await self._request(req)
 
 # %% #6e381df4
 @patch
-def _bind(self:OpFunc, args, kwargs):
+def _bind(self:OpFunc, args, kwargs, defaults=None):
     'Bind positional args to params without an explicit value or client default.'
-    if not args: return kwargs
+    kw = dict(kwargs)
+    if not args: return kw
+    defs = self.defaults if defaults is None else defaults
     names = self.__signature__.parameters
-    covered = [k for k in names if self.defaults.get(self._original[k], UNSET) is not UNSET]
-    free = [k for k in names if k not in covered and kwargs.get(k, UNSET) is UNSET]
+    covered = [k for k in names if defs.get(self._original[k], defs.get(k, UNSET)) is not UNSET]
+    free = [k for k in names if k not in covered and kw.get(k, UNSET) is UNSET]
     if len(args) > len(free):
         raise TypeError(f"{self.name}: too many positional args; {', '.join(covered)} are covered by client defaults -- pass by keyword to override")
-    kwargs.update(zip(free, args))
-    return kwargs
+    kw.update(zip(free, args))
+    return kw
 
 # %% #9327d89c
 def _file_arg(v):
@@ -91,15 +97,19 @@ def _file_arg(v):
     if isinstance(v, Path): return (v.name, v.read_bytes(), mimetypes.guess_type(v.name)[0] or 'application/octet-stream')
     return v
 
+_CONTROLS = frozenset(('headers_', 'query_', 'body_', 'raw_', 'stream'))
+
 @patch
-def _split(self:OpFunc, kwargs):
-    "Split kwargs into route/query/body/files + control kwargs."
-    bad = [k for k in kwargs if k not in ('headers_', 'query_', 'body_', 'raw_', 'stream') and self._original.get(k, k) not in self.sparams]
+def _split(self:OpFunc, kwargs, defaults=None):
+    "Split kwargs into route/query/body/files + control kwargs and effective Python params."
+    bad = [k for k in kwargs if k not in _CONTROLS and self._original.get(k, k) not in self.sparams]
     if bad: raise TypeError(f"{self.name}() got unexpected keyword arguments: {', '.join(bad)}")
-    params = {k:v for k,v in self.defaults.items() if v is not UNSET}
-    params.update((self._original.get(k, k), v) for k,v in kwargs.items() if v is not UNSET)
-    stream = params.get("stream", False)
-    headers = kwargs.pop("headers_", {})
+    defs = self.defaults if defaults is None else defaults
+    params = {self._original.get(k, k): v for k,v in defs.items() if v is not UNSET}
+    params.update((self._original.get(k, k), v) for k,v in kwargs.items() if k not in _CONTROLS and v is not UNSET)
+    if 'stream' in kwargs and kwargs['stream'] is not UNSET: params['stream'] = kwargs['stream']
+    stream = bool(params.get("stream", False))
+    headers = dict(kwargs.get("headers_") or {})
 
     route, query, body, files = {}, {}, {}, []
     for orig,v in params.items():
@@ -109,11 +119,12 @@ def _split(self:OpFunc, kwargs):
         elif orig in self.query_params: query[orig] = v
         elif orig in self.body_params:  body[orig] = v
 
-    query.update(kwargs.pop("query_", {}))
+    query.update(kwargs.get("query_") or {})
     query = {k:v for k,v in query.items() if v is not None}
-    body.update(kwargs.pop("body_", {}))
+    body.update(kwargs.get("body_") or {})
     if self.verb in ("GET", "DELETE", "HEAD", "OPTIONS") and not body: body = None
-    return stream, headers, route, query, body, files
+    py_params = {self.sparams[orig]: v for orig,v in params.items() if orig in self.sparams and orig != 'stream'}
+    return stream, headers, route, query, body, files, py_params
 
 # %% #7b604f4e
 def _path(path, route_params=None):
@@ -135,19 +146,25 @@ def _form_part(v):
     if isinstance(v, (str, bytes)): return None, v
     return None, json.dumps(v), 'application/json' if isinstance(v, dict) else None
 
+class _PreparedRequest(AttrDict):
+    "Prepared transport kwargs (`http`), effective Python arguments (`params`), `route`, and `stream`."
+    def __init__(self, http, params, route, stream=False): super().__init__(http=http, params=params, route=route, stream=stream)
+
 @patch
-def _prep(self:OpFunc, args, kwargs):
-    "Resolve call args to (stream, url, headers, query, route, request kwargs)."
-    stream, headers, route, query, body, files = self._split(self._bind(args, kwargs))
+def _prep(self:OpFunc, args, kwargs, defaults=None):
+    "Resolve call args to a `_PreparedRequest`."
+    kw = self._bind(args, kwargs, defaults=defaults)
+    stream, headers, route, query, body, files, py_params = self._split(kw, defaults=defaults)
     url = _join_url(self.base_url, _path(self.path, route_params=route))
+    http = dict(method=self.verb, url=url, headers=headers, params=query or None)
     if files or self.request_content_type == "multipart/form-data":
         fields = [(k, _form_part(o)) for k,v in self.form_encoder(body or {}).items() for o in (v if isinstance(v, (list, L)) else [v]) if o is not None]
-        kw = dict(body=None, files=fields+files)
-    elif self.request_content_type == "application/x-www-form-urlencoded": kw = dict(body=None, data=self.form_encoder(body))
-    else: kw = dict(body=body)
-    if kwargs.get("raw_"): kw["raw"] = True
-    if stream and kw.get("raw"): raise TypeError("raw_=True can't be combined with stream=True")
-    return stream, url, headers, query, route, kw
+        http['files'] = fields + files
+    elif self.request_content_type == 'application/x-www-form-urlencoded': http['data'] = self.form_encoder(body)
+    elif body is not None: http['json'] = body
+    if kw.get("raw_"): http["raw"] = True
+    if stream and http.get("raw"): raise TypeError("raw_=True can't be combined with stream=True")
+    return _PreparedRequest(http=http, params=py_params, route=route, stream=stream)
 
 # %% #75d6cd54
 def op_func(spec, name, group=None):
@@ -158,41 +175,109 @@ def op_func(spec, name, group=None):
 
 # %% #ca48c44b
 @patch
-def _raise_with_context(self:OpFunc, exc:Exception, *, endpoint:str=''):
-    "Raise APIError, using the request's endpoint unless overridden."
-    if isinstance(exc, (httpx2.HTTPStatusError, httpx2.RequestError)): raise exc.api_error(endpoint=endpoint) from exc
-    raise exc
+@contextmanager
+def _raise_with_context(self:OpFunc, endpoint:str=''):
+    "Convert HTTP and transport errors to `APIError`, using the request's endpoint unless overridden."
+    try: yield
+    except (httpx2.HTTPStatusError, httpx2.RequestError) as e: raise e.api_error(endpoint=endpoint) from e
 
 
 # %% #4d415470
 @patch
-@delegates(AsyncTransport.request) # files, raw
-async def _request(self:OpFunc, url, *, headers=None, query=None, body=None, **kwargs):
+async def _request(self:OpFunc, req):
     "Execute an HTTP request and return decoded response."
-    try: return dict2obj(await self.client.request(self.verb, url, headers=headers, params=query, json=body, **kwargs))
-    except Exception as e: self._raise_with_context(e)
+    with self._raise_with_context(): return dict2obj(await self.client.request(**req.http))
 
 @patch
-@delegates(AsyncTransport.stream) # files, raw
-async def _stream(self:OpFunc, url, *, headers=None, query=None, body=None, **kwargs):
+async def _stream(self:OpFunc, req):
     "Execute an SSE request yielding parsed JSON events."
-    try:
-        async for ev in self.client.stream(self.verb, url, headers=headers, params=query, json=body, **kwargs): yield dict2obj(ev)
-    except Exception as e: self._raise_with_context(e)
+    with self._raise_with_context():
+        async for ev in self.client.stream(**req.http): yield dict2obj(ev)
+
+# %% #61f7da92
+def _resolve_next_url(nxt, resp_url, orig_url):
+    if not (nxt := nxt.strip()): raise ValueError('Pagination URL must not be empty')
+    orig_inner, orig_uds = split_uds_url(str(orig_url))
+    nxt_inner, nxt_uds = split_uds_url(nxt)
+    try: joined = httpx2.URL(split_uds_url(str(resp_url))[0]).join(nxt_inner)
+    except httpx2.InvalidURL as e: raise ValueError(f'Invalid pagination URL: {nxt!r}') from e
+    uds, orig_u = (orig_uds if nxt_uds is None and '://' not in nxt else nxt_uds), httpx2.URL(orig_inner)
+    if (uds, joined.origin, joined.userinfo) != (orig_uds, orig_u.origin, orig_u.userinfo):
+        raise ValueError(f'Pagination link changes origin or credentials: {nxt}')
+    return _join_url(f'{joined.scheme}+unix://{quote(orig_uds, safe="")}', joined.raw_path.decode()) if orig_uds else str(joined)
+
+# %% #ee6a95e8
+@patch
+def _page_req(self:OpFunc, kw, defs):
+    req = self._prep((), kw, defaults=defs)
+    if req.stream or req.http.get('raw'): raise TypeError(f"{self.name}.pages() does not support stream or raw_")
+    if self.media_url or self.file_params or self.request_content_type == 'multipart/form-data':
+        raise TypeError(f"{self.name}.pages() does not support uploads")
+    return req
+
+@patch
+def _next_url_req(self:OpFunc, req, nxt, resp_url, orig_url):
+    url = _resolve_next_url(nxt, resp_url, orig_url)
+    http = dict(method=self.verb, url=url, headers=req.http['headers'])
+    qs = {}
+    for k,v in parse_qsl(urlsplit(url).query, keep_blank_values=True): qs.setdefault(self.sparams.get(k, k), []).append(v)
+    params = {self.sparams[k]: v for k,v in req.route.items() if k in self.sparams}
+    params |= {k: v[0] if len(v)==1 else v for k,v in qs.items()}
+    return _PreparedRequest(http=http, params=params, route=dict(req.route))
+
+# %% #28ebcca2
+@patch
+async def _request_page(self:OpFunc, req):
+    with self._raise_with_context():
+        resp = await self.client.request(**{**req.http, 'raw': True})
+        return dict2obj(self.client.decode(resp)), resp
+
+@patch
+async def _iter_pages(self:OpFunc, kw, defs, req, max_pages_):
+    if max_pages_ == 0: return
+    cur_kw, cur_req, orig_url = kw, req, req.http['url']
+    for seen in count(1):
+        page, resp = await self._request_page(cur_req)
+        nxt = self.next_page(page, resp.headers, dict(cur_req.params))
+        yield page
+        if nxt is None or (max_pages_ is not None and seen >= max_pages_): return
+        if isinstance(nxt, str): cur_kw, cur_req = None, self._next_url_req(cur_req, nxt, resp.url, orig_url)
+        elif not isinstance(nxt, dict): raise TypeError(f"next_page must return dict, str, or None; got {type(nxt).__name__}")
+        elif cur_kw is None: raise TypeError(f"{self.name}.pages() cannot switch from URL pagination to dict arguments")
+        else:
+            upd = {self._original.get(k, k): v for k,v in nxt.items()}
+            cur_kw = {k:v for k,v in (cur_kw | upd).items() if v is not UNSET}
+            cur_req = self._page_req(cur_kw, defs)
+
+@patch
+def pages(self:OpFunc, *args, max_pages_=None, **kwargs):
+    "Iterate whole responses sequentially using the client's `next_page` callback."
+    if self.next_page is None: raise NotImplementedError(f"{self.name}.pages() requires a `next_page` callback on OpenAPIClient")
+    if max_pages_ is not None:
+        if isinstance(max_pages_, bool) or not isinstance(max_pages_, int): raise TypeError('max_pages_ must be an int or None')
+        if max_pages_ < 0: raise ValueError('max_pages_ must be >= 0')
+    defs = {k:v for k,v in self.defaults.items() if v is not UNSET}
+    kw = {self._original.get(k, k): dict(v) if k in ('headers_', 'query_', 'body_') and isinstance(v, dict) else v
+        for k,v in self._bind(args, kwargs, defaults=defs).items() if v is not UNSET}
+    return self._iter_pages(kw, defs, self._page_req(kw, defs), max_pages_)
 
 # %% #b23f43ae
 class SyncOpFunc(OpFunc):
-    "`OpFunc` over a `SyncTransport`: calls return results directly, with no `await`."
+    "`OpFunc` over an `AsyncTransport` whose calls, streams, and `.pages()` iterators block using `run_sync` and `iter_sync`."
     def __call__(self, *args, **kwargs):
-        stream, url, headers, query, route, kw = self._prep(args, kwargs)
-        if stream: raise TypeError("stream=True needs an async client; or wrap the async client with `fastcore.aio.iter_sync`")
-        body = kw.pop('body')
-        try:
-            if self.media_url: return self._upload(kwargs.get('media'), kwargs.get('media_type'), headers=headers, query=query, route=route, body=body)
-            return dict2obj(self.client.request(self.verb, url, headers=headers, params=query, json=body, **kw))
-        except Exception as e: self._raise_with_context(e)
+        res = run_sync(super().__call__(*args, **kwargs))
+        return iter_sync(res) if hasattr(res, '__anext__') else res
+
+    def _iter_pages(self, *args): yield from iter_sync(super()._iter_pages(*args))
 
 # %% #d4ff9dd9
+@cache
+def _sync_op_cls(op_cls): return op_cls if issubclass(op_cls, SyncOpFunc) else type(f'Sync{op_cls.__name__}', (SyncOpFunc, op_cls), {})
+
+def _op_cls(op_cls, sync):
+    if not sync: return op_cls or OpFunc
+    return _sync_op_cls(op_cls) if op_cls else SyncOpFunc
+
 class OpenAPIClient:
     "Client built from OpenAPI operation metadata; async by default, blocking with `sync=True`."
     def __init__(self,
@@ -202,17 +287,20 @@ class OpenAPIClient:
         timeout=60.0, # Timeout for a built transport, in seconds
         form_encoder=None, # Encoder for form-content bodies
         defaults=None, # Param values auto-filled on every call, e.g. `dict(owner='fastai')`
-        sync=False, # Build a blocking client? (ignored when `transport` is given: its type decides)
-        transport=None, # A `fasttransport` to reuse instead of building one
+        sync=False, # Build a blocking client? (wraps async ops with `run_sync`/`iter_sync`, even with `transport`)
+        transport=None, # An `AsyncTransport` to reuse instead of building one
         base_url=None, # Overrides the spec's base URL, e.g. for a local service instance
         op_cls=None, # Operation callable class (defaults to `SyncOpFunc` or `OpFunc`)
+        next_page=None, # Callback `(page, headers, params) -> dict | str | None` for `.pages()`
     ):
-        if transport is None: transport = (SyncTransport if sync else AsyncTransport)(timeout=timeout, base_headers=headers)
-        fcls = op_cls or (SyncOpFunc if isinstance(transport, SyncTransport) else OpFunc)
-        self.transport = transport
+        if isinstance(transport, SyncTransport):
+            raise TypeError("OpenAPIClient requires an AsyncTransport; pass sync=True for a blocking interface")
+        if transport is None: transport = AsyncTransport(timeout=timeout, base_headers=headers)
+        fcls = _op_cls(op_cls, sync)
+        self.transport, self.next_page = transport, next_page
         enc = ifnone(form_encoder, noop)
         base_url = ifnone(base_url, spec.base_url)
-        self.ops = [fcls(o, self.transport, base_url, enc, defaults) for o in spec.ops]
+        self.ops = [fcls(o, self.transport, base_url, enc, defaults, next_page=next_page) for o in spec.ops]
         self.func_dict = {f"{o.path}:{o.verb.upper()}": o for o in self.ops}
         self.groups = mk_groups(self.ops)
         for k,v in self.groups.items(): setattr(self, k, v)
@@ -228,16 +316,20 @@ class OpenAPIClient:
 
 # %% #b91338b1
 @patch
-def _upload(self:OpFunc, media, media_type, *, headers, query, route, body):
+async def _upload(self:OpFunc, req):
     "Upload `media` through Google's resumable protocol"
+    media, media_type = req.params.get('media'), req.params.get('media_type')
     if media is None: raise TypeError(f"{self.name}: `media` is required")
+    body = req.http.get('json')
     if isinstance(media, (str, Path)): fname,media = media, Path(media).read_bytes()
-    else: fname = body.get('name')
+    else: fname = (body or {}).get('name')
     if hasattr(media, 'read'): media = media.read()
     ctype = media_type or mimetypes.guess_type(fname or '')[0] or 'application/octet-stream'
-    url = _path(self.media_url, route_params=route)
-    return then(self.client.request(self.verb, url, headers={**headers, 'X-Upload-Content-Type': ctype}, params={**query, 'uploadType': 'resumable'}, json=body, raw=True),
-        ~Self.headers['location'], partial(self.client.request, 'PUT', headers={'Content-Type': ctype}, content=media), dict2obj)
+    url = _path(self.media_url, route_params=req.route)
+    headers = {**req.http['headers'], 'X-Upload-Content-Type': ctype}
+    params = {**(req.http.get('params') or {}), 'uploadType': 'resumable'}
+    resp = await self.client.request(self.verb, url, headers=headers, params=params, json=body, raw=True)
+    return dict2obj(await self.client.request('PUT', resp.headers['location'], headers={'Content-Type': ctype}, content=media))
 
 # %% #a45f810a
 @patch
@@ -246,6 +338,9 @@ def full_docs(self:OpenAPIClient):
     return _full_docs(self.groups)
 
 # %% #b97fc48e
+@patch
+def __allow__(self:OpFunc): return [{self: ['__call__', 'pages', '_request_page']}]
+
 @patch
 def __allow__(self:OpenAPIClient): return list(self.groups.values())
 
