@@ -78,13 +78,12 @@ async def __call__(self:OpFunc, *args, **kwargs):
 
 # %% #6e381df4
 @patch
-def _bind(self:OpFunc, args, kwargs, defaults=None):
+def _bind(self:OpFunc, args, kwargs):
     'Bind positional args to params without an explicit value or client default.'
     kw = dict(kwargs)
     if not args: return kw
-    defs = self.defaults if defaults is None else defaults
     names = self.__signature__.parameters
-    covered = [k for k in names if defs.get(self._original[k], defs.get(k, UNSET)) is not UNSET]
+    covered = [k for k in names if self.defaults.get(self._original[k], self.defaults.get(k, UNSET)) is not UNSET]
     free = [k for k in names if k not in covered and kw.get(k, UNSET) is UNSET]
     if len(args) > len(free):
         raise TypeError(f"{self.name}: too many positional args; {', '.join(covered)} are covered by client defaults -- pass by keyword to override")
@@ -100,12 +99,11 @@ def _file_arg(v):
 _CONTROLS = frozenset(('headers_', 'query_', 'body_', 'raw_', 'stream'))
 
 @patch
-def _split(self:OpFunc, kwargs, defaults=None):
+def _split(self:OpFunc, kwargs):
     "Split kwargs into route/query/body/files + control kwargs and effective Python params."
     bad = [k for k in kwargs if k not in _CONTROLS and self._original.get(k, k) not in self.sparams]
     if bad: raise TypeError(f"{self.name}() got unexpected keyword arguments: {', '.join(bad)}")
-    defs = self.defaults if defaults is None else defaults
-    params = {self._original.get(k, k): v for k,v in defs.items() if v is not UNSET}
+    params = {self._original.get(k, k): v for k,v in self.defaults.items() if v is not UNSET}
     params.update((self._original.get(k, k), v) for k,v in kwargs.items() if k not in _CONTROLS and v is not UNSET)
     if 'stream' in kwargs and kwargs['stream'] is not UNSET: params['stream'] = kwargs['stream']
     stream = bool(params.get("stream", False))
@@ -151,10 +149,10 @@ class _PreparedRequest(AttrDict):
     def __init__(self, http, params, route, stream=False): super().__init__(http=http, params=params, route=route, stream=stream)
 
 @patch
-def _prep(self:OpFunc, args, kwargs, defaults=None):
+def _prep(self:OpFunc, args, kwargs):
     "Resolve call args to a `_PreparedRequest`."
-    kw = self._bind(args, kwargs, defaults=defaults)
-    stream, headers, route, query, body, files, py_params = self._split(kw, defaults=defaults)
+    kw = self._bind(args, kwargs)
+    stream, headers, route, query, body, files, py_params = self._split(kw)
     url = _join_url(self.base_url, _path(self.path, route_params=route))
     http = dict(method=self.verb, url=url, headers=headers, params=query or None)
     if files or self.request_content_type == "multipart/form-data":
@@ -208,8 +206,8 @@ def _resolve_next_url(nxt, resp_url, orig_url):
 
 # %% #ee6a95e8
 @patch
-def _page_req(self:OpFunc, kw, defs):
-    req = self._prep((), kw, defaults=defs)
+def _page_req(self:OpFunc, kw):
+    req = self._prep((), kw)
     if req.stream or req.http.get('raw'): raise TypeError(f"{self.name}.pages() does not support stream or raw_")
     if self.media_url or self.file_params or self.request_content_type == 'multipart/form-data':
         raise TypeError(f"{self.name}.pages() does not support uploads")
@@ -233,7 +231,7 @@ async def _request_page(self:OpFunc, req):
         return dict2obj(self.client.decode(resp)), resp
 
 @patch
-async def _iter_pages(self:OpFunc, kw, defs, req, max_pages_):
+async def _iter_pages(self:OpFunc, kw, req, max_pages_):
     if max_pages_ == 0: return
     cur_kw, cur_req, orig_url = kw, req, req.http['url']
     for seen in count(1):
@@ -247,7 +245,7 @@ async def _iter_pages(self:OpFunc, kw, defs, req, max_pages_):
         else:
             upd = {self._original.get(k, k): v for k,v in nxt.items()}
             cur_kw = {k:v for k,v in (cur_kw | upd).items() if v is not UNSET}
-            cur_req = self._page_req(cur_kw, defs)
+            cur_req = self._page_req(cur_kw)
 
 @patch
 def pages(self:OpFunc, *args, max_pages_=None, **kwargs):
@@ -256,10 +254,10 @@ def pages(self:OpFunc, *args, max_pages_=None, **kwargs):
     if max_pages_ is not None:
         if isinstance(max_pages_, bool) or not isinstance(max_pages_, int): raise TypeError('max_pages_ must be an int or None')
         if max_pages_ < 0: raise ValueError('max_pages_ must be >= 0')
-    defs = {k:v for k,v in self.defaults.items() if v is not UNSET}
-    kw = {self._original.get(k, k): dict(v) if k in ('headers_', 'query_', 'body_') and isinstance(v, dict) else v
-        for k,v in self._bind(args, kwargs, defaults=defs).items() if v is not UNSET}
-    return self._iter_pages(kw, defs, self._page_req(kw, defs), max_pages_)
+    defs = {ok: v for k,v in self.defaults.items() if v is not UNSET and (ok := self._original.get(k, k)) in self.sparams}
+    kw = defs | {self._original.get(k, k): dict(v) if k in ('headers_', 'query_', 'body_') and isinstance(v, dict) else v
+        for k,v in self._bind(args, kwargs).items() if v is not UNSET}
+    return self._iter_pages(kw, self._page_req(kw), max_pages_)
 
 # %% #b23f43ae
 class SyncOpFunc(OpFunc):
