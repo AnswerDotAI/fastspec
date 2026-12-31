@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.2.21
+
+### New Features
+
+- Unify `OpenAPIClient` on `AsyncTransport`, add `_PreparedRequest`, and add sequential `op.pages()` pagination ([#57](https://github.com/AnswerDotAI/fastspec/pull/57)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.2.20
 
 ### New Features
