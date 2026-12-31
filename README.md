@@ -31,13 +31,9 @@ import yaml
 
 ```python
 specs_path = Path('../specs/')
-
-# OpenAPI specs (Anthropic, OpenAI, GitHub)
 ant_spec  = SpecParser.from_openapi(yaml.safe_load((specs_path/'anthropic.yml').read_text()))
 oai_spec  = SpecParser.from_openapi(yaml.safe_load((specs_path/'openai.with-code-samples.yml').read_text()))
 gh_spec   = SpecParser.from_openapi((specs_path/'github.json').read_json())
-
-# Google Discovery spec (Gemini)
 gem_spec  = SpecParser.from_discovery((specs_path/'gemini.json').read_json())
 
 ant_spec, oai_spec, gh_spec, gem_spec
@@ -101,10 +97,8 @@ Parameters:
 A simple message request:
 
 ```python
-resp = await ant_cli.messages.messages_post(
-    model="claude-sonnet-5",
-    messages=[{"role": "user", "content": "Translate hello into French. Return only the translation."}],
-    max_tokens=64,)
+resp = await ant_cli.messages.messages_post(model="claude-sonnet-5",
+    messages=[{"role": "user", "content": "Translate hello into French. Return only the translation."}], max_tokens=64)
 resp['content'][0]['text']
 ```
 
@@ -115,8 +109,7 @@ resp['content'][0]['text']
 Pass `stream=True` and iterate over the response events:
 
 ```python
-resp = await ant_cli.messages.messages_post(
-    model="claude-sonnet-5",
+resp = await ant_cli.messages.messages_post(model="claude-sonnet-5",
     messages=[{"role": "user", "content": "Translate hello into French, Spanish, and Japanese. Return only the translations."}],
     max_tokens=128, stream=True)
 async for ev in resp: 
@@ -134,10 +127,8 @@ Hola
 ### Chat Completion
 
 ```python
-resp = await oai_cli.chat.create_chat_completion(
-    model="gpt-4o-mini",
-    messages=[{"role": "user", "content": "Translate hello into French. Return only the translation."}],
-    max_tokens=64)
+resp = await oai_cli.chat.create_chat_completion(model="gpt-4o-mini",
+    messages=[{"role": "user", "content": "Translate hello into French. Return only the translation."}], max_tokens=64)
 resp['choices'][0]['message']['content']
 ```
 
@@ -160,8 +151,7 @@ Saved 26400 bytes to hello.mp3
 ### Transcription (file upload \+ streaming)
 
 ```python
-resp = await oai_cli.audio.create_transcription(
-    file=open("hello.mp3", "rb"), model="gpt-4o-transcribe", stream=True)
+resp = await oai_cli.audio.create_transcription(file=open("hello.mp3", "rb"), model="gpt-4o-transcribe", stream=True)
 async for ev in resp: print(ev.get('delta', ''), end='')
 ```
 
@@ -183,8 +173,7 @@ str(gem_cli.models)[:500]
 ```
 
 ```python
-resp = await gem_cli.models.generate_content(
-    model="models/gemini-3-flash-preview",
+resp = await gem_cli.models.generate_content(model="models/gemini-3-flash-preview",
     contents=[{"parts": [{"text": "Translate hello into French. Return only the translation."}]}])
 resp['candidates'][0]['content']['parts'][0]['text']
 ```
@@ -296,7 +285,7 @@ allow(oai_cli)
 Allow [`OpFunc`](https://AnswerDotAI.github.io/fastspec/oapi.html#opfunc) calls on all clients:
 
 ```python
-allow({OpFunc: ['__call__']})
+allow({OpFunc: ['__call__', 'pages', '_request_page']})
 ```
 
 ## Compact schemas and transports
